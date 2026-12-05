@@ -375,3 +375,119 @@ with st.container(border=True):
             hide_index=True, alt="현재 판매 중인 냉장고 라인업",
             column_config={"가격": st.column_config.NumberColumn(format="%,d원")},
         )
+
+
+# ── 데이터 챗봇 (Gemini) ──────────────────────────────────────────────────
+# API 키는 코드에 두지 않는다: 로컬은 .streamlit/secrets.toml, Streamlit Cloud 는 앱 Settings > Secrets
+#   GEMINI_API_KEY = "..."
+#   GEMINI_MODEL   = "gemini-3.5-flash"   (선택)
+DEFAULT_MODEL = "gemini-3.5-flash"
+EXAMPLES = [
+    "오늘 신상품 요약해줘",
+    "가격이 가장 비싼 모델 5개는?",
+    "4도어 모델은 몇 개고 평균 가격은?",
+    "신상품의 외부몰 가격은?",
+]
+
+
+def secret(name, default=None):
+    try:
+        return st.secrets.get(name, default)
+    except Exception:                    # secrets.toml 자체가 없을 때
+        return default
+
+
+@st.cache_resource(show_spinner=False)
+def gemini_client(api_key: str):
+    from google import genai
+    return genai.Client(api_key=api_key)
+
+
+def data_context() -> str:
+    """챗봇에 넘길 대시보드 데이터 요약 (파일이 바뀌면 다음 질문부터 새 데이터)."""
+    lineup = db[["상품명", "모델명", "제품타입", "용량(L)", "가격", "가격표기방식", "별점", "리뷰", "옵션"]]
+    ext_cols = [c for c in ["쇼핑몰", "모델명", "상품명", "할인가", "별점", "리뷰수", "렌탈"] if c in matched.columns]
+    return "\n\n".join([
+        f"[기준] 라인업 파일 {latest_db_path.name}, 변경사항 최신일 {latest_day}",
+        f"[KPI] 판매 중 모델 {len(db)}개"
+        + (f" (직전 DB {prev_count}개 대비 {len(db) - prev_count:+d})" if prev_count is not None else "")
+        + f", 최신일 신상품 {len(new_today)}건, 단종 {len(gone_today)}건, 외부몰 매칭 {matched_models}/{len(new_today)}",
+        "[제품 타입별 모델 수]\n" + db["제품타입"].value_counts().to_string(),
+        "[변경사항 — 신규/단종 기록]\n" + (events[["날짜", "변동사항", "상품명", "모델명", "용량"]].to_csv(index=False)
+                                       if len(events) else "없음"),
+        "[외부 쇼핑몰 매칭 상품 — 변경사항 모델과 같은 제품만]\n" + (matched[ext_cols].to_csv(index=False)
+                                                       if len(matched) else "없음"),
+        "[현재 삼성닷컴 냉장고 라인업 — 가격 비어 있음 = 카드에 가격 없음]\n" + lineup.to_csv(index=False),
+    ])
+
+
+SYSTEM_PROMPT = """너는 삼성닷컴 냉장고 모니터링 대시보드의 데이터 도우미다.
+- 아래 [데이터]에 있는 내용만으로 한국어로 간결하게 답한다. 데이터에 없으면 없다고 말하고 추측하지 않는다.
+- 가격은 원 단위에 천 단위 콤마를 붙인다 (예: 2,315,700원). 목록이 길면 표(마크다운)로 보여준다.
+- 계산(개수, 평균, 순위)은 데이터의 행을 직접 세어서 한다.
+
+[데이터]
+"""
+
+with st.container(border=True):
+    head = st.container(horizontal=True, vertical_alignment="center")
+    head.subheader(":material/chat: 데이터 챗봇")
+    api_key = secret("GEMINI_API_KEY")
+    model = secret("GEMINI_MODEL", DEFAULT_MODEL)
+
+    if not api_key:
+        st.info("`.streamlit/secrets.toml` 또는 Streamlit Cloud 의 Secrets 에 `GEMINI_API_KEY` 를 넣으면 "
+                "대시보드 데이터에 대해 질문할 수 있습니다.", title="챗봇 사용 안 함")
+    else:
+        if "chat" not in st.session_state:
+            st.session_state.chat = []
+        if head.button("대화 지우기", icon=":material/delete_sweep:", type="tertiary",
+                       disabled=not st.session_state.chat):
+            st.session_state.chat = []
+        st.caption(f"현재 대시보드 데이터(라인업·변경사항·외부몰)를 근거로 답합니다 · 모델 {model}")
+
+        picked = None
+        box = st.container(height=420)
+        with box:
+            if not st.session_state.chat:
+                st.markdown("무엇이든 물어보세요. 예시 질문을 눌러도 됩니다.")
+                with st.container(horizontal=True):
+                    for i, q in enumerate(EXAMPLES):
+                        if st.button(q, key=f"ex_{i}", type="secondary"):
+                            picked = q
+            for m in st.session_state.chat:
+                with st.chat_message(m["role"]):
+                    st.markdown(m["content"])
+        typed = st.chat_input("대시보드 데이터에 대해 질문하세요", key="chat_input", submit_mode="disable")
+        prompt = typed or picked
+
+        if prompt:
+            from google.genai import types
+
+            st.session_state.chat.append({"role": "user", "content": prompt})
+            with box:
+                with st.chat_message("user"):
+                    st.markdown(prompt)
+                with st.chat_message("assistant"):
+                    history = [
+                        types.Content(role="user" if m["role"] == "user" else "model",
+                                      parts=[types.Part(text=m["content"])])
+                        for m in st.session_state.chat
+                    ]
+
+                    def stream():
+                        resp = gemini_client(api_key).models.generate_content_stream(
+                            model=model, contents=history,
+                            config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT + data_context()),
+                        )
+                        for chunk in resp:
+                            if chunk.text:
+                                yield chunk.text
+
+                    try:
+                        answer = st.write_stream(stream())
+                    except Exception as e:
+                        answer = f"답변을 받지 못했습니다: {type(e).__name__}: {str(e)[:200]}"
+                        st.error(answer)
+            st.session_state.chat.append({"role": "assistant", "content": answer})
+            st.rerun()
