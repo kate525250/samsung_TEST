@@ -1,0 +1,5 @@
+# 엑셀 잠금 파일 / 노트북 체크포인트 / 파이썬 캐시
+~$*
+.ipynb_checkpoints/
+__pycache__/
+.streamlit/secrets.toml
