@@ -36,6 +36,19 @@ def real_files(paths) -> list[Path]:
     return [p for p in paths if not p.name.startswith("~$")]
 
 
+def name_date(p: Path) -> str:
+    """파일명 속 날짜로 '최신'을 정한다. 날짜 없는 파일은 가장 오래된 것으로 본다.
+
+    배포 환경(Streamlit Cloud)은 git 에서 받은 파일의 수정시각이 모두 체크아웃 시각이라
+    수정시각으로는 최신 파일을 고를 수 없다.
+      삼성닷컴Product_DB2026_12_05.xlsx -> '20261205'
+      11번가_data_20261205.xlsx          -> '20261205'
+      삼성닷컴Product_DB.xlsx            -> '00000000'
+    """
+    m = re.search(r"(\d{4})_?(\d{2})_?(\d{2})", p.stem)
+    return "".join(m.groups()) if m else "00000000"
+
+
 # ── 파생 값 ─────────────────────────────────────────────────────────────
 TYPE_RULES = [
     ("김치플러스 결합", "김치플러스"),
@@ -70,7 +83,7 @@ def norm(s) -> str:
 
 
 # ── 데이터 준비 ─────────────────────────────────────────────────────────
-db_files = sorted(real_files(DB_DIR.glob("삼성닷컴Product_DB*.xlsx")), key=os.path.getmtime)
+db_files = sorted(real_files(DB_DIR.glob("삼성닷컴Product_DB*.xlsx")), key=lambda p: (name_date(p), os.path.getmtime(p)))
 if not db_files:
     st.error("삼성닷컴/삼성닷컴Product_DB*.xlsx 파일이 없습니다.", title="데이터 없음")
     st.stop()
@@ -99,7 +112,7 @@ change_models = set(events["모델명"].dropna())
 mall_latest: dict[str, Path] = {}
 for p in real_files(BASE.glob("*/수집/*_data_*.xlsx")):
     mall = p.name.split("_data_")[0]
-    if mall not in mall_latest or p.stat().st_mtime > mall_latest[mall].stat().st_mtime:
+    if mall not in mall_latest or name_date(p) > name_date(mall_latest[mall]):
         mall_latest[mall] = p
 
 mall_frames = []
