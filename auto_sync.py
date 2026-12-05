@@ -1,14 +1,17 @@
 """대시보드 관련 파일이 바뀌면 GitHub(kate525250/samsung_TEST)에 자동 반영한다.
 
-작업 스케줄러가 5분마다 pythonw.exe 로 실행한다 (창이 뜨지 않음).
+작업 스케줄러가 로그인할 때 `pythonw.exe auto_sync.py --watch` 로 띄운다 (창이 뜨지 않음).
+--watch 는 10초마다 변경을 확인한다. (작업 스케줄러 자체는 1분보다 짧은 반복을 지원하지 않는다)
 바뀐 파일이 없으면 아무것도 하지 않는다. 결과는 auto_sync.log 에 남긴다.
 
-수동 실행:  python auto_sync.py
+한 번만 실행:  python auto_sync.py
+계속 감시:     python auto_sync.py --watch
 """
 
 import datetime
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -39,6 +42,26 @@ def log(msg):
     with open(LOG, "a", encoding="utf-8") as f:
         f.write(f"[{stamp}] {msg}\n")
     print(msg)
+
+
+INTERVAL = 10   # --watch 확인 간격(초)
+
+
+def has_changes():
+    """대상 파일에 커밋 안 된 변경이 있는지 (git 한 번 호출로 가볍게 확인)."""
+    r = git("status", "--porcelain", "--untracked-files=all", "--", *PATHSPECS)
+    return bool(r.stdout.strip())
+
+
+def watch():
+    log(f"감시 시작 ({INTERVAL}초 간격)")
+    while True:
+        try:
+            if has_changes():
+                main()
+        except Exception as e:          # 한 번 실패해도 감시는 계속
+            log(f"오류: {type(e).__name__}: {e}")
+        time.sleep(INTERVAL)
 
 
 def main():
@@ -72,4 +95,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    watch() if "--watch" in sys.argv else main()
